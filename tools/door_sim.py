@@ -301,7 +301,7 @@ def demo(check):
     expect(s.main.screen.shutter == 1.0, "slam did not shut")
     expect(s.replies().count("DONE SLOT") >= n_done + 1, "no DONE SLOT after slam")
 
-    # Door open: face scene, eased servo, release after the hold.
+    # Door open: eased servo, release after the hold.
     s.send("SLOT OPEN")
     s.run(400)
     s.send("EYES HAPPY")

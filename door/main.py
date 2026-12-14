@@ -48,11 +48,9 @@ def door(how, now):
         motion.move_to(C.DOOR_OPEN_DEG, C.DOOR_OPEN_MS_PER_DEG)
         door_open = True
         door_opened_at = now
-        screen.set_scene("face")
     elif how == "CLOSE":
         motion.move_to(C.DOOR_SHUT_DEG, C.DOOR_CLOSE_MS_PER_DEG)
         door_open = False
-        screen.set_scene("slot")
     elif how == "RATTLE":
         p = motion.pos
         r = C.RATTLE_DEG

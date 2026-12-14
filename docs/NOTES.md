@@ -12,3 +12,9 @@ What broke and why, written as we go.
 - Fuzzy matching on the variants list let "santa sent me" in through "can sent me" (78). Variants are exact hits only, as the spec says.
 - faster-whisper with `device = "auto"` picked CUDA on this PC and died on a missing cublas64_12.dll. Config default is now `cpu`; the engine also falls back to CPU once if the GPU fails.
 - Replay with Windows SAPI voices at 8 kHz, Whisper `base.en` on CPU: 3/3 "Ken sent me" accepted, 0/4 wrong phrases accepted, ~0.55 s per utterance after warm-up (first call 1.8 s, now paid at startup). TTS voices are not kids: the real gate is phase 4.
+
+## 2026-12-14 - no face, sideways shutter
+
+- Dropped the FACE scene (hat, nose, beard on door open). Juha: the slot and the eyes behind it are the whole act. `DOOR OPEN` / `DOOR CLOSE` now leave the screen alone: dark room, eyes in the band.
+- The shutter slides sideways (out to the right) instead of up. Planks travel with it, leading edge has a dark line.
+- For the Echo brain later: SECRET opens the door from IDLE with the slot shut. It should send `SLOT OPEN` too, or the open door shows a shut shutter.

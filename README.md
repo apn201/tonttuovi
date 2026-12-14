@@ -10,7 +10,7 @@ Status, 2026-12-14: phase 0 spike and phase 1 door unit written, not yet run on 
 
 | Folder | What |
 |-|-|
-| `door/` | AtomS3R, UIFlow2 MicroPython: screen, servo, line protocol |
+| `door/` | AtomS3R, UIFlow2 MicroPython: slot shutter and eyes, servo, line protocol |
 | `spike/` | Phase 0: Echo mic + TCP spike and its PC receiver |
 | `echo/` | Atom Echo: secrets template, voice clips (`res/`). Firmware after phase 0 |
 | `backend/` | STT server: faster-whisper (PC) or Vosk (Pi 3), fuzzy match |

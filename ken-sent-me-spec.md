@@ -75,7 +75,7 @@ Atom Echo:
       | UART 115200, ASCII lines
       v
  [AtomS3R]
-  screen: slot shutter, eyes, face
+  screen: slot shutter, eyes
   door servo
 ```
 
@@ -140,7 +140,7 @@ door/                 AtomS3R, UIFlow2 MicroPython
   main.py             setup, main loop (~30 Hz tick)
   config.py           pins, slot band, colours, timings
   link.py             UART line protocol, also reads the same commands from the USB REPL stdin
-  screen.py           shutter, eyes, face, animations
+  screen.py           shutter, eyes, animations
   motion.py           servo: smoothstep easing, attach only while moving, hold, release
 echo/                 Atom Echo: MicroPython if phase 0 passes
   main.py
@@ -198,8 +198,8 @@ Echo -> door:
 | `EYES <mode>` | `IDLE`, `LOOK L`, `LOOK R`, `LOOK C`, `SQUINT`, `HAPPY`, `SHOCK`, `SLEEPY`. Persistent until changed |
 | `BLINK` | One blink |
 | `TALK <ms>` | Eyelids twitch / bounce for `ms`, used while a clip plays |
-| `DOOR OPEN` | Servo eases to `DOOR_OPEN_DEG`. Screen switches to `FACE` scene |
-| `DOOR CLOSE` | Servo eases to `DOOR_SHUT_DEG`. Screen back to slot scene |
+| `DOOR OPEN` | Servo eases to `DOOR_OPEN_DEG`. Screen unchanged |
+| `DOOR CLOSE` | Servo eases to `DOOR_SHUT_DEG`. Screen unchanged |
 | `DOOR RATTLE` | Two short jerks of the servo (+-`RATTLE_DEG`), the elf knocking back |
 | `SLEEP` | Shutter shut, screen backlight off |
 | `MSG <text>` | Debug text on screen for 2 s |
@@ -253,9 +253,9 @@ INSIDE_RGB = 0x0A0604     # dark room behind the slot
 
 Scenes:
 
-1. SLOT (door shut). Outside the band: black (it is behind the door anyway). Inside the band: a shutter in `DOOR_RGB` with a few darker plank lines. Opening slides it up and out of the band. Behind it: `INSIDE_RGB` with the eyes.
+1. SLOT (door shut). Outside the band: black (it is behind the door anyway). Inside the band: a shutter in `DOOR_RGB` with a few darker plank lines. Opening slides it sideways out of the band. Behind it: `INSIDE_RGB` with the eyes.
 2. EYES. Two eyes centred in the band. Each eye is a white ellipse (about 22x18 px) with a dark pupil (8 px) that moves for `LOOK`. Eyelids are `INSIDE_RGB` shapes drawn over the eye from the top and bottom, so `SQUINT`, `SLEEPY`, `HAPPY` (bottom lid curved up) and `BLINK` are lid positions. Idle: blink every 3-7 s at random, small pupil drift.
-3. FACE (door open). The whole screen. The same eyes at the same screen position, plus the rest of the tonttu: red pointed hat at the top, nose, white beard filling the bottom half. The eyes must not jump when the scene changes: they stay where they were in the slot band.
+3. Door open: no separate scene. The screen stays as it is: dark room, the eyes in the band. No face.
 
 Style: flat shapes, no bitmaps needed. If it looks too clean, add a 1 px dark outline. Everything readable from 1.5 m.
 

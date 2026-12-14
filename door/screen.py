@@ -1,4 +1,6 @@
-# Slot shutter, eyes and the tonttu face (spec 5.3). Flat shapes, no bitmaps.
+# Slot shutter and the eyes behind it (spec 5.3). Flat shapes, no bitmaps.
+# The shutter slides sideways out of the slot band. The door opening shows the
+# same picture: dark room, eyes in the band. No face.
 # Everything is drawn into one full-screen canvas and pushed once per frame,
 # only while something moves. Without a canvas it draws straight to the LCD.
 
@@ -56,7 +58,6 @@ class Screen:
             self.g = lcd
         print("screen: canvas" if self.canvas else "screen: no canvas, drawing direct")
 
-        self.scene = "slot"          # 'slot' (door shut) or 'face' (door open)
         self.shutter = 1.0           # 1 = shut, 0 = open
         self._sh_from = 1.0
         self._sh_to = 1.0
@@ -138,14 +139,6 @@ class Screen:
         self._talk_until = time.ticks_add(now, ms)
         self._dirty = True
 
-    def set_scene(self, scene):
-        if scene != self.scene:
-            self.scene = scene
-            if scene == "face":
-                self._fade = 1.0
-                self._fade_start = None
-            self._dirty = True
-
     def msg(self, text, now):
         self._msg = text[:20]
         self._msg_until = time.ticks_add(now, C.MSG_MS)
@@ -216,7 +209,7 @@ class Screen:
             self._fade = f
             anim = True
 
-        visible = self.scene == "face" or self.shutter < 0.999
+        visible = self.shutter < 0.999
         if visible and not self.asleep:
             # scripted look-around after SLOT OPEN
             while self._looks and time.ticks_diff(now, self._looks[0][0]) >= 0:
@@ -267,15 +260,13 @@ class Screen:
         ox = 0
         if self._shake_until is not None:
             ox = C.SHAKE_PX if (time.ticks_ms() // 30) % 2 else -C.SHAKE_PX
-        if self.scene == "face":
-            self._draw_face(g, now)
-        else:
-            g.fillRect(0, 0, C.W, C.SLOT_Y0, 0)
-            g.fillRect(0, C.SLOT_Y1, C.W, C.H - C.SLOT_Y1, 0)
-            g.fillRect(0, C.SLOT_Y0, C.W, C.SLOT_Y1 - C.SLOT_Y0, C.INSIDE_RGB)
-            if self.shutter < 0.999 and self._fade > 0:
-                self._draw_eyes(g, now, C.INSIDE_RGB, self._fade, ox)
-            self._draw_shutter(g, ox)
+        g.fillRect(0, C.SLOT_Y0, C.W, C.SLOT_Y1 - C.SLOT_Y0, C.INSIDE_RGB)
+        if self.shutter < 0.999 and self._fade > 0:
+            self._draw_eyes(g, now, C.INSIDE_RGB, self._fade, ox)
+        # Black outside the band, drawn after the eyes so no lid shape spills out.
+        g.fillRect(0, 0, C.W, C.SLOT_Y0, 0)
+        g.fillRect(0, C.SLOT_Y1, C.W, C.H - C.SLOT_Y1, 0)
+        self._draw_shutter(g, ox)
         if self._msg:
             g.fillRect(0, C.EYE_CY - 6, C.W, 13, 0)
             try:
@@ -285,20 +276,19 @@ class Screen:
                 pass
 
     def _draw_shutter(self, g, ox):
+        # Slides sideways: shut covers the band, opening moves it out to the right.
         y0, y1 = C.SLOT_Y0, C.SLOT_Y1
-        hgt = y1 - y0
-        edge = y0 + int(round(self.shutter * hgt))
-        if edge <= y0:
+        x0 = int(round((1 - self.shutter) * C.W)) + ox
+        if x0 >= C.W:
             return
-        g.fillRect(0, y0, C.W, edge - y0, C.DOOR_RGB)
-        # vertical planks
-        for x in range(10 + ox, C.W, 22):
-            g.fillRect(x, y0, 2, edge - y0, C.PLANK_RGB)
-        # horizontal batten, slides with the shutter
-        by = edge - hgt // 2 - 2
-        if y0 <= by < edge - 3:
-            g.fillRect(0, by, C.W, 4, C.PLANK_RGB)
-        g.fillRect(0, edge - 2, C.W, 2, C.OUTLINE_RGB)
+        g.fillRect(x0, y0, C.W - x0, y1 - y0, C.DOOR_RGB)
+        # vertical planks travel with the shutter
+        for x in range(x0 + 10, C.W, 22):
+            g.fillRect(x, y0, 2, y1 - y0, C.PLANK_RGB)
+        # horizontal batten across the shutter
+        g.fillRect(x0, (y0 + y1) // 2 - 2, C.W - x0, 4, C.PLANK_RGB)
+        # leading edge
+        g.fillRect(x0, y0, 2, y1 - y0, C.OUTLINE_RGB)
 
     def _lids(self, now):
         top, bot = self.top, self.bot
@@ -349,27 +339,3 @@ class Screen:
             yo = cy - ry + brow_out
             g.fillTriangle(xo, yo, xi, yi, xi, yi + 3, brow)
             g.fillTriangle(xo, yo, xo, yo + 3, xi, yi + 3, brow)
-
-    def _draw_face(self, g, now):
-        g.fillScreen(C.SKIN_RGB)
-        # hat: pointed, flopping to the right
-        g.fillTriangle(6, 40, 122, 40, 104, -4, C.HAT_RGB)
-        g.fillTriangle(70, 40, 122, 40, 104, -4, C.HAT_DARK_RGB)
-        g.fillCircle(104, 2, 6, C.TRIM_RGB)
-        g.fillRect(4, 32, 120, 9, C.TRIM_RGB)
-        g.fillRect(4, 40, 120, 1, C.BEARD_SHADE_RGB)
-        # cheeks
-        g.fillEllipse(30, 78, 9, 5, C.CHEEK_RGB)
-        g.fillEllipse(98, 78, 9, 5, C.CHEEK_RGB)
-        # beard
-        g.fillEllipse(64, 116, 66, 40, C.BEARD_RGB)
-        g.fillRect(0, 108, C.W, C.H - 108, C.BEARD_RGB)
-        for x in (24, 44, 64, 84, 104):
-            g.fillRect(x, 112, 1, 14, C.BEARD_SHADE_RGB)
-        # moustache and nose
-        g.fillEllipse(52, 88, 14, 6, C.BEARD_RGB)
-        g.fillEllipse(76, 88, 14, 6, C.BEARD_RGB)
-        g.fillCircle(64, 80, 8, C.NOSE_RGB)
-        g.fillCircle(61, 77, 2, blend(C.NOSE_RGB, 0xFFFFFF, 0.5))
-        # same eyes, same place as in the slot
-        self._draw_eyes(g, now, C.SKIN_RGB, 1.0)
