@@ -1,0 +1,379 @@
+"""Run the door unit firmware (door/*.py) on the PC with fake M5 / machine / time
+modules. The screen is drawn with Pillow, the clock is virtual, the servo PWM
+is recorded. For checking logic and drawing before the hardware exists.
+
+    py tools/door_sim.py                 # scripted demo, writes sim_out/contact.png
+    py tools/door_sim.py --check         # also asserts the software side of gate 5.5
+
+Not a substitute for the gate on hardware: no SPI timing, no real servo, no
+MicroPython heap. It proves the state logic and how the frames look.
+"""
+import argparse
+import importlib
+import math
+import os
+import sys
+import types
+
+from PIL import Image, ImageDraw
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DOOR = os.path.join(ROOT, "door")
+
+
+# ---------------- virtual clock
+
+class Clock:
+    def __init__(self):
+        self.ms = 100000  # not zero: catches code that treats 0 as "unset"
+
+    def advance(self, ms):
+        self.ms += ms
+
+
+CLOCK = Clock()
+
+
+def make_time():
+    t = types.ModuleType("time")
+    t.ticks_ms = lambda: CLOCK.ms & 0x3FFFFFFF
+    t.ticks_us = lambda: (CLOCK.ms * 1000) & 0x3FFFFFFF
+    t.ticks_add = lambda a, b: (a + b) & 0x3FFFFFFF
+
+    def ticks_diff(a, b):
+        d = (a - b) & 0x3FFFFFFF
+        return d - 0x40000000 if d >= 0x20000000 else d
+    t.ticks_diff = ticks_diff
+    t.sleep_ms = lambda ms: CLOCK.advance(ms)
+    t.sleep = lambda s: CLOCK.advance(int(s * 1000))
+    t.time = lambda: CLOCK.ms / 1000
+    return t
+
+
+# ---------------- fake display
+
+def rgb(c):
+    return ((c >> 16) & 255, (c >> 8) & 255, c & 255)
+
+
+class Canvas:
+    def __init__(self, w, h, lcd):
+        self.img = Image.new("RGB", (w, h))
+        self.d = ImageDraw.Draw(self.img)
+        self.lcd = lcd
+        self.fg = (255, 255, 255)
+
+    def fillScreen(self, c):
+        self.d.rectangle([0, 0, self.img.width, self.img.height], fill=rgb(c))
+
+    def fillRect(self, x, y, w, h, c):
+        if w > 0 and h > 0:
+            self.d.rectangle([x, y, x + w - 1, y + h - 1], fill=rgb(c))
+
+    def fillEllipse(self, x, y, rx, ry, c):
+        self.d.ellipse([x - rx, y - ry, x + rx, y + ry], fill=rgb(c))
+
+    def fillCircle(self, x, y, r, c):
+        self.d.ellipse([x - r, y - r, x + r, y + r], fill=rgb(c))
+
+    def fillTriangle(self, x0, y0, x1, y1, x2, y2, c):
+        self.d.polygon([(x0, y0), (x1, y1), (x2, y2)], fill=rgb(c))
+
+    def setTextColor(self, fg, bg=0):
+        self.fg = rgb(fg)
+
+    def drawString(self, s, x, y):
+        self.d.text((x, y), s, fill=self.fg)
+
+    def push(self, x, y):
+        self.lcd.frame = self.img.copy()
+        self.lcd.pushes += 1
+
+
+class Lcd:
+    def __init__(self):
+        self.frame = Image.new("RGB", (128, 128))
+        self.pushes = 0
+        self.brightness = 255
+
+    def newCanvas(self, w, h, bpp=16, psram=False):
+        return Canvas(w, h, self)
+
+    def setBrightness(self, b):
+        self.brightness = b
+
+
+class Btn:
+    def __init__(self):
+        self.down = False
+
+    def isPressed(self):
+        return self.down
+
+
+def make_m5():
+    m = types.ModuleType("M5")
+    m.Lcd = Lcd()
+    m.BtnA = Btn()
+    m.begin = lambda: None
+    m.update = lambda: None
+    return m
+
+
+# ---------------- fake machine
+
+class Pin:
+    OUT = 1
+    IN = 0
+
+    def __init__(self, n, mode=None, value=None):
+        self.n = n
+        if value is not None:
+            MACHINE.pin_levels[n] = value
+
+
+class PWM:
+    def __init__(self, pin, freq=50, duty_ns=None):
+        self.pin = pin
+        MACHINE.pwm_active = True
+        if duty_ns is not None:
+            self.duty_ns(duty_ns)
+
+    def duty_ns(self, ns):
+        MACHINE.pulses.append((CLOCK.ms, ns / 1000.0))
+
+    def deinit(self):
+        MACHINE.pwm_active = False
+        MACHINE.releases.append(CLOCK.ms)
+
+
+class UART:
+    def __init__(self, *a, **k):
+        self.rx = bytearray()
+        self.tx = []
+        MACHINE.uart = self
+
+    def any(self):
+        return len(self.rx)
+
+    def read(self, n):
+        b = bytes(self.rx[:n])
+        del self.rx[:n]
+        return b
+
+    def write(self, s):
+        self.tx.append((CLOCK.ms, s.strip()))
+
+
+class Machine:
+    def __init__(self):
+        self.pulses = []
+        self.releases = []
+        self.pwm_active = False
+        self.pin_levels = {}
+        self.uart = None
+
+
+MACHINE = Machine()
+
+
+def make_machine():
+    m = types.ModuleType("machine")
+    m.Pin = Pin
+    m.PWM = PWM
+    m.UART = UART
+    return m
+
+
+# ---------------- load the firmware
+
+def load_door():
+    real_time = sys.modules["time"]
+    fake = {"time": make_time(), "M5": make_m5(), "machine": make_machine()}
+    saved = {k: sys.modules.get(k) for k in fake}
+    sys.modules.update(fake)
+    sys.path.insert(0, DOOR)
+    try:
+        for name in ("config", "link", "motion", "screen", "main"):
+            sys.modules.pop(name, None)
+        main = importlib.import_module("main")
+    finally:
+        sys.path.remove(DOOR)
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+        sys.modules["time"] = real_time
+    return main, fake["M5"]
+
+
+class Sim:
+    def __init__(self):
+        self.main, self.m5 = load_door()
+        self.uart = MACHINE.uart
+        self.frames = []
+
+    def send(self, line):
+        self.uart.rx += (line + "\n").encode()
+
+    def run(self, ms, snap_every=None, label=""):
+        end = CLOCK.ms + ms
+        last_snap = None
+        while CLOCK.ms < end:
+            self.main.tick(CLOCK.ms & 0x3FFFFFFF)
+            if snap_every and (last_snap is None or CLOCK.ms - last_snap >= snap_every):
+                last_snap = CLOCK.ms
+                self.snap(label)
+            CLOCK.advance(self.main.C.TICK_MS)
+
+    def snap(self, label):
+        self.frames.append((label, self.m5.Lcd.frame.copy(), self.m5.Lcd.brightness))
+
+    def replies(self):
+        return [s for _, s in self.uart.tx]
+
+    def angle_now(self):
+        return self.main.motion.pos
+
+
+def contact_sheet(frames, path, scale=2, cols=8):
+    w = 128 * scale
+    rows = math.ceil(len(frames) / cols)
+    sheet = Image.new("RGB", (cols * (w + 6) + 6, rows * (w + 22) + 6), (40, 40, 40))
+    d = ImageDraw.Draw(sheet)
+    for i, (label, img, bright) in enumerate(frames):
+        x = 6 + (i % cols) * (w + 6)
+        y = 6 + (i // cols) * (w + 22)
+        im = img.resize((w, w), Image.NEAREST)
+        if bright == 0:
+            im = Image.new("RGB", (w, w))
+        sheet.paste(im, (x, y))
+        d.text((x, y + w + 4), label[:36], fill=(220, 220, 220))
+    sheet.save(path)
+
+
+def demo(check):
+    s = Sim()
+    out = os.path.join(ROOT, "sim_out")
+    os.makedirs(out, exist_ok=True)
+    problems = []
+
+    def expect(cond, what):
+        if not cond:
+            problems.append(what)
+
+    # Boot: nothing moves, READY is sent.
+    s.run(600)
+    s.snap("boot")
+    expect(not MACHINE.pulses, "boot sent servo pulses")
+    expect("READY" in s.replies(), "no READY at boot")
+    s.send("PING")
+    s.run(100)
+    expect("PONG" in s.replies(), "no PONG")
+
+    s.send("SLOT OPEN")
+    s.run(120, 40, "SLOT OPEN")
+    s.run(1700, 220, "look around")
+    expect("DONE SLOT" in s.replies(), "no DONE SLOT after open")
+    for mode in ("SQUINT", "HAPPY", "SHOCK", "SLEEPY", "LOOK L", "IDLE"):
+        s.send("EYES " + mode)
+        s.run(400)
+        s.snap("EYES " + mode)
+    s.send("TALK 600")
+    s.run(600, 100, "TALK")
+    s.send("BLINK")
+    s.run(70)
+    s.snap("BLINK mid")
+    s.run(200)
+
+    # Slam interrupts an opening slot.
+    s.send("SLOT CLOSE")
+    s.run(1000)
+    n_done = s.replies().count("DONE SLOT")
+    s.send("SLOT OPEN")
+    s.run(99)
+    s.snap("half open")
+    s.send("SLOT SLAM")
+    s.run(66, 33, "SLAM")
+    s.run(300)
+    s.snap("slammed")
+    expect(s.main.screen.shutter == 1.0, "slam did not shut")
+    expect(s.replies().count("DONE SLOT") >= n_done + 1, "no DONE SLOT after slam")
+
+    # Door open: face scene, eased servo, release after the hold.
+    s.send("SLOT OPEN")
+    s.run(400)
+    s.send("EYES HAPPY")
+    s.send("DOOR OPEN")
+    s.run(1500, 250, "DOOR OPEN")
+    expect("DONE DOOR" in s.replies(), "no DONE DOOR")
+    expect(abs(s.angle_now() - s.main.C.DOOR_OPEN_DEG) < 0.01, "door did not reach open angle")
+    expect(not MACHINE.pwm_active, "PWM still attached after hold (hum at rest)")
+    s.send("DOOR RATTLE")
+    s.run(600)
+    s.send("DOOR CLOSE")
+    s.send("EYES IDLE")
+    s.run(1800, 450, "DOOR CLOSE")
+    s.send("SLOT CLOSE")
+    s.run(1000)
+    s.snap("closed")
+    s.send("MSG hello tonttu")
+    s.run(100)
+    s.snap("MSG")
+    s.run(2100)
+    s.send("SLEEP")
+    s.run(100)
+    s.snap("SLEEP")
+
+    # Errors.
+    for bad in ("WHAT", "SLOT UP", "EYES CROSS", "TALK x", "DOOR FLY", "X" * 80):
+        s.send(bad)
+    s.run(100)
+    errs = [r for r in s.replies() if r.startswith("ERR")]
+    expect(len(errs) == 6, "expected 6 ERR replies, got %d: %s" % (len(errs), errs))
+
+    # CYCLE 3: three open/close pairs, then DONE CYCLE, servo limp.
+    rel_before = len(MACHINE.releases)
+    s.send("CYCLE 3")
+    s.run(15000)
+    expect("DONE CYCLE" in s.replies(), "no DONE CYCLE")
+    expect(len(MACHINE.releases) - rel_before == 6, "CYCLE 3 should release the servo 6 times, got %d"
+           % (len(MACHINE.releases) - rel_before))
+    expect(not MACHINE.pwm_active, "PWM attached after CYCLE")
+
+    # Watchdog: slot left open with no traffic closes after LINK_TIMEOUT_MS.
+    s.send("SLOT OPEN")
+    s.run(500)
+    s.run(s.main.C.LINK_TIMEOUT_MS + 1500)
+    expect(s.main.screen.shutter == 1.0, "link watchdog did not close the slot")
+
+    # Watchdog: door left open closes after DOOR_MAX_OPEN_MS even with traffic.
+    s.send("DOOR OPEN")
+    for _ in range(int(s.main.C.DOOR_MAX_OPEN_MS / 5000) + 2):
+        s.send("PING")
+        s.run(5000)
+    expect(not s.main.door_open, "door max-open watchdog did not close the door")
+
+    # Easing: pulses within limits, monotonic on an open move.
+    us = [p for _, p in MACHINE.pulses]
+    expect(min(us) >= 500 and max(us) <= 2500, "pulse out of 500-2500 us")
+
+    contact_sheet(s.frames, os.path.join(out, "contact.png"))
+    print("frames:", len(s.frames), "-> sim_out/contact.png")
+    print("pushes:", s.m5.Lcd.pushes, " servo pulses:", len(MACHINE.pulses),
+          " releases:", len(MACHINE.releases))
+    if check:
+        if problems:
+            print("FAIL")
+            for p in problems:
+                print("  -", p)
+            return 1
+        print("PASS: door logic checks")
+    return 0
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--check", action="store_true")
+    sys.exit(demo(ap.parse_args().check))

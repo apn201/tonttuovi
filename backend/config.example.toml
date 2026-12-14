@@ -1,0 +1,32 @@
+# Copy to config.toml (gitignored) and set the token. Same token in echo/secrets.py.
+
+[server]
+host = "0.0.0.0"
+port = 8765
+token = "change-me"
+
+[stt]
+engine = "whisper"        # whisper (PC) | vosk (Pi 3) | fake (testing without STT)
+
+[stt.whisper]
+model = "small"
+device = "cpu"            # "auto" tries CUDA; needs cuBLAS 12 + cuDNN installed
+compute_type = "int8"
+language = "en"
+initial_prompt = "Ken sent me."
+
+[stt.vosk]
+model_path = "models/vosk-model-small-en-us-0.15"
+
+[stt.fake]
+text = "ken sent me"
+
+[match]
+passwords = ["ken sent me"]
+# Exact hits only. Grow this list from logs/attempts.csv, not from guessing.
+variants  = ["can sent me", "ken send me", "kent sent me", "can't end me", "ken cent me", "kensentme"]
+threshold = 75
+
+[logs]
+dir = "logs"
+save_audio = false        # true writes logs/audio/*.wav. These are the kids' voices.
