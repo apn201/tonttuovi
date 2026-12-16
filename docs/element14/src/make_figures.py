@@ -7,6 +7,8 @@ import base64
 import os
 import subprocess
 import sys
+import tempfile
+import time
 
 import matplotlib
 matplotlib.use("Agg")
@@ -46,10 +48,22 @@ def svg(name, w, h, body):
                 "<defs><marker id='a' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='8' markerHeight='8' "
                 "orient='auto-start-reverse'><path d='M0 0L10 5L0 10z' fill='#1b1b1a'/></marker></defs>"
                 f"<rect width='{w}' height='{h}' fill='#fff'/>{body}</svg>")
-    subprocess.run([EDGE, "--headless", "--disable-gpu", "--hide-scrollbars", "--force-device-scale-factor=1.5",
-                    f"--window-size={w},{h}", "--screenshot=" + os.path.join(OUT, name + ".png"),
-                    "file:///" + html.replace("\\", "/")], check=True, capture_output=True)
+    png = os.path.join(OUT, name + ".png")
+    if os.path.exists(png):
+        os.remove(png)           # Edge can fail silently: never keep an old picture
+    # own profile: a running Edge would otherwise swallow the command
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as prof:
+        subprocess.run([EDGE, "--headless", "--user-data-dir=" + prof, "--disable-gpu", "--hide-scrollbars", "--force-device-scale-factor=1.5",
+                        f"--window-size={w},{h}", "--screenshot=" + png,
+                        "file:///" + html.replace("\\", "/")], check=True, capture_output=True)
+        for _ in range(100):     # Edge may return before the picture is written
+            if os.path.exists(png) and os.path.getsize(png):
+                break
+            time.sleep(0.2)
+        time.sleep(0.5)
     os.remove(html)
+    if not os.path.exists(png):
+        sys.exit("Edge did not write " + png)
 
 
 def t(x, y, s, size=16, cls="", anchor="start"):
@@ -82,11 +96,11 @@ def wiring():
     # planned capacitor
     b += wire([(930, 480), (930, 498)], "#6b6a65", "5 4", 2) + wire([(930, 512), (930, 530)], "#6b6a65", "5 4", 2)
     b += wire([(912, 498), (948, 498)], "#6b6a65", "", 3) + wire([(912, 512), (948, 512)], "#6b6a65", "", 3)
-    b += t(930, 556, "1000 uF, recommended", 14, "m", "middle")
+    b += t(930, 556, "1000 uF, optional", 14, "m", "middle")
     # LED
     b += wire([(740, 620), (900, 620)], Y, "", 3) + wire([(740, 670), (1010, 670), (1010, 620), (960, 620)], K, "", 3)
     b += "<path d='M900 598 L900 642 L940 620 Z' fill='#d03b3b'/>" + wire([(942, 598), (942, 642)], R, "", 4) + wire([(942, 620), (962, 620)], K, "", 3)
-    b += t(1030, 626, "red LED (light show)", 15) + t(1030, 648, "no resistor in mine, add 220 ohm", 14, "m")
+    b += t(1030, 626, "red LED (light show)", 15) + t(1030, 648, "internal resistor", 14, "m")
     # radio
     b += wire([(565, 292), (565, 368)], BLUE, "9 7", 3) + t(582, 327, "ESP-NOW broadcast, channel 1", 15, "b") + t(582, 347, "text lines, no router", 14, "m")
     # blocks
@@ -99,10 +113,10 @@ def wiring():
     for y, n in ((430, "G26"), (480, "5V"), (530, "GND"), (620, "G21"), (670, "GND")):
         b += pin(740, y, n, "l")
     b += t(752, 396, "Grove port", 14, "m") + t(752, 600, "header", 14, "m")
-    b += box(1060, 385, 210, 190) + t(1165, 415, "SG90 servo", 20, "b", "middle")
+    b += box(1060, 385, 210, 190) + t(1165, 415, "Fitec FS90 servo", 20, "b", "middle")
     for y, n in ((440, "orange"), (485, "red"), (530, "brown")):
         b += t(1078, y, n, 15, "c")
-    b += t(1078, 560, "40 deg shut, 110 open", 14, "m")
+    b += t(1078, 560, "944 us shut, 1722 us open", 14, "m")
     b += t(50, 50, "Tonttuovi wiring", 26, "b") + t(50, 75, "Two separate USB feeds. Data goes by radio.", 15, "m")
     svg("07-wiring", 1320, 730, b)
 
@@ -142,9 +156,9 @@ def sequence():
     b += msg(560, 2, 3, "light show", "")
     b += msg(605, 2, 1, "SLOT CLOSE")
     b += msg(645, 1, 2, "DONE SLOT")
-    b += msg(690, 2, 3, "40 to 110 deg, 560 ms", "")
+    b += msg(690, 2, 3, "944 to 1722 us, 560 ms", "")
     b += note(704, 3, ["door open 4 s"])
-    b += msg(775, 2, 3, "110 to 40 deg, 980 ms", "")
+    b += msg(775, 2, 3, "1722 to 944 us, 980 ms", "")
     b += msg(820, 2, 1, "EYES IDLE")
     b += box(40, 862, 1260, 104, "#faf9f6", "#c9c8c1", 8)
     b += t(62, 892, "Wrong rhythm:", 15, "b") + t(215, 892, "EYES SQUINT, TALK, SLOT SLAM (60 ms)", 15, "c")

@@ -12,6 +12,8 @@ Entry for element14 Hack the Holidays 2026. Most of the code was written with Cl
 
 Status, 2026-12-16: works on the hardware. To build one, start from [Echo + door, wireless](#echo--door-wireless-current-state).
 
+STL files: https://www.printables.com/model/1960903/
+
 ## Wiring
 
 ![Wiring](docs/element14/img/07-wiring.png)
@@ -65,7 +67,7 @@ mpremote connect COM7 run spike\echo_mic_spike.py
 
 ## Phase 1: door unit
 
-S3R on the PC's USB, SG90 on the Grove port (signal G2), nothing on the horn. UIFlow2 v1.27 enumerates as its own COM port (COM12 here), not the one esptool sees in download mode.
+S3R on the PC's USB, the servo (Fitec FS90) on the Grove port (signal G2), nothing on the horn. UIFlow2 v1.27 enumerates as its own COM port (COM12 here), not the one esptool sees in download mode.
 
 ```
 py -m mpremote connect COM12 cp door\config.py door\knock.py door\link.py door\motion.py door\screen.py :/flash/ + cp door\main.py :/flash/main.py
@@ -107,7 +109,7 @@ py tools\deploy.py door COM12
 2. Say "Elf sent me" when the LED turns white. For now only the rhythm counts: 2-4 beats in 0.45-1.8 s.
 3. Right rhythm: the slot shuts, then the door opens for 4 s. Wrong: slam. Silence for 6 s: the slot closes.
 
-The servo works on either unit: both drive it, G2 on the S3R, G26 on the Echo (same place in the Grove plug). Plan: on the Echo, so the unit that checks the password also opens the door, and the S3R only shows the eyes. Pull the USB power before moving the plug, keep the 1000 uF at the servo. An LED on the Echo's G21 plays a light show on the right password (`echo/lights.py`).
+The servo works on either unit: both drive it, G2 on the S3R, G26 on the Echo (same place in the Grove plug). Plan: on the Echo, so the unit that checks the password also opens the door, and the S3R only shows the eyes. Pull the USB power before moving the plug, a 1000 uF capacitor at the servo is optional. An LED on the Echo's G21 plays a light show on the right password (`echo/lights.py`).
 
 Echo logic without hardware: `py tools\echo_sim.py`. What the Echo heard is also printed on the door unit's USB, as `echo: heard ...`.
 
