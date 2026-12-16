@@ -32,12 +32,16 @@ class Motion:
     def _write(self, deg):
         self.pos = deg
         us = config.SERVO_MIN_US + (config.SERVO_MAX_US - config.SERVO_MIN_US) * deg / 180.0
+        # duty_u16, not duty_ns: on UIFlow2 v1.27 (S3R) the duty_ns= kwarg raises
+        # "PWM is inactive" and duty_ns() as a setter is ignored. Measured 2026-12-14.
+        # One u16 step at 50 Hz is 0.3 us.
+        d = int(us * 65535 // 20000)
         if self._pwm is None:
-            try:
-                self._pwm = PWM(Pin(config.SERVO_PIN), freq=50, duty_ns=int(us * 1000))
-            except TypeError:  # older builds: no duty_ns kwarg
-                self._pwm = PWM(Pin(config.SERVO_PIN), freq=50)
-        self._pwm.duty_ns(int(us * 1000))
+            # freq and duty in the constructor: the first pulse is already right,
+            # no default 5 kHz burst reaches the servo.
+            self._pwm = PWM(Pin(config.SERVO_PIN), freq=50, duty_u16=d)
+        else:
+            self._pwm.duty_u16(d)
 
     def release(self):
         self._moving = False

@@ -1,5 +1,6 @@
-# Line protocol (spec 5.1). Reads ASCII lines from UART1 (the Echo) and from the
-# USB REPL stdin (tools/door_cli.py), non-blocking. Replies go to both.
+# Line protocol (spec 5.1). Reads ASCII lines from the Echo (ESP-NOW radio, or
+# UART1 when wired) and from the USB REPL stdin (tools/door_cli.py), non-blocking.
+# Replies go to all of them.
 
 import sys
 import config
@@ -13,8 +14,9 @@ except Exception:  # no select on this build: USB commands off, UART still works
 
 
 class Link:
-    def __init__(self, uart):
+    def __init__(self, uart, radio=None):
         self.uart = uart
+        self.radio = radio
         self._ubuf = bytearray()
         self._sbuf = ""
         self._overlong_u = False
@@ -26,12 +28,16 @@ class Link:
                 self.uart.write(line + "\n")
             except Exception:
                 pass
+        if self.radio:
+            self.radio.send(line)
         print(line)
 
     def poll(self):
-        """Return a list of (source, line). source is 'uart' or 'usb'.
+        """Return a list of (source, line). source is 'uart', 'radio' or 'usb'.
         An overlong line comes back as (source, None) so the caller can ERR it."""
         out = []
+        if self.radio:
+            out += [("radio", s) for s in self.radio.poll()]
         if self.uart:
             n = self.uart.any()
             if n:

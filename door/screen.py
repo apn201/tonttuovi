@@ -1,6 +1,6 @@
-# Slot shutter and the eyes behind it (spec 5.3). Flat shapes, no bitmaps.
-# The shutter slides sideways out of the slot band. The door opening shows the
-# same picture: dark room, eyes in the band. No face.
+# Slot shutter and the eyes behind it (spec 5.3). Drawn shapes, no bitmaps.
+# The shutter is a riveted steel hatch that slides sideways out of the slot band.
+# Behind it and in the open door: dark room, eyes in the band. No face.
 # Everything is drawn into one full-screen canvas and pushed once per frame,
 # only while something moves. Without a canvas it draws straight to the LCD.
 
@@ -32,6 +32,11 @@ def blend(a, b, t):
     return (int(ar + (br - ar) * t) << 16) | (int(ag + (bg - ag) * t) << 8) | int(ab + (bb - ab) * t)
 
 
+# Brushed streaks on the steel: x, y from the top of the band, length, lighter?
+STREAKS = ((4, 10, 34, 1), (52, 12, 40, 1), (96, 11, 28, 0), (14, 15, 22, 0), (78, 17, 44, 1),
+           (30, 21, 18, 0), (2, 25, 30, 1), (88, 24, 26, 0), (46, 29, 36, 0), (100, 28, 24, 1))
+
+
 def approach(v, target, rate):
     d = target - v
     if abs(d) < 0.01:
@@ -43,6 +48,7 @@ class Screen:
     def __init__(self, lcd):
         self.lcd = lcd
         self.g = None
+        lcd.setRotation(C.ROTATION)  # before the canvas is made
         try:
             lcd.setBrightness(C.BRIGHTNESS)
         except Exception:
@@ -57,6 +63,14 @@ class Screen:
         if not self.canvas:
             self.g = lcd
         print("screen: canvas" if self.canvas else "screen: no canvas, drawing direct")
+
+        # Row colours of the band, worked out once.
+        n = C.SLOT_Y1 - C.SLOT_Y0
+        self._steel = []
+        for i in range(n):
+            t = i / (n - 1)
+            self._steel.append(blend(C.STEEL_RGB, C.STEEL_HI_RGB, 1 - abs(t - 0.25) / 0.25) if t < 0.5
+                               else blend(C.STEEL_RGB, C.STEEL_LO_RGB, (t - 0.5) * 2))
 
         self.shutter = 1.0           # 1 = shut, 0 = open
         self._sh_from = 1.0
@@ -281,14 +295,28 @@ class Screen:
         x0 = int(round((1 - self.shutter) * C.W)) + ox
         if x0 >= C.W:
             return
-        g.fillRect(x0, y0, C.W - x0, y1 - y0, C.DOOR_RGB)
-        # vertical planks travel with the shutter
-        for x in range(x0 + 10, C.W, 22):
-            g.fillRect(x, y0, 2, y1 - y0, C.PLANK_RGB)
-        # horizontal batten across the shutter
-        g.fillRect(x0, (y0 + y1) // 2 - 2, C.W - x0, 4, C.PLANK_RGB)
-        # leading edge
-        g.fillRect(x0, y0, 2, y1 - y0, C.OUTLINE_RGB)
+        dark, hi = C.STEEL_DARK_RGB, C.STEEL_HI_RGB
+        y = y0
+        for c in self._steel:
+            g.fillRect(x0, y, C.W - x0, 1, c)
+            y += 1
+        for x, sy, n, light in STREAKS:
+            g.fillRect(x0 + x, y0 + sy, n, 1, blend(self._steel[sy], hi if light else dark, 0.25))
+        # grooves between the plate and the riveted rails
+        for yg in (y0 + 8, y1 - 10):
+            g.fillRect(x0, yg, C.W - x0, 1, dark)
+            g.fillRect(x0, yg + 1, C.W - x0, 1, hi)
+        # rivets on both rails: shadow, head, glint
+        for x in range(x0 + 10, C.W + 3, 18):
+            for yr in (y0 + 4, y1 - 5):
+                g.fillCircle(x + 1, yr + 1, 2, dark)
+                g.fillCircle(x, yr, 2, C.STEEL_RGB)
+                g.fillRect(x - 1, yr - 1, 2, 1, 0xFFFFFF)
+        # leading edge: bright bevel, then shadow over whatever is behind
+        g.fillRect(x0, y0, 1, y1 - y0, hi)
+        g.fillRect(x0 + 1, y0, 1, y1 - y0, dark)
+        if x0 > 3:
+            g.fillRect(x0 - 3, y0, 3, y1 - y0, 0)
 
     def _lids(self, now):
         top, bot = self.top, self.bot

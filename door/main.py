@@ -8,8 +8,10 @@ from M5 import BtnA
 from machine import UART
 
 import config as C
+from knock import Knock
 from link import Link
 from motion import Motion
+from radio import Radio
 from screen import Screen
 
 M5.begin()
@@ -21,14 +23,15 @@ except Exception as e:
     print("uart failed:", e)
     uart = None
 
-link = Link(uart)
+link = Link(uart, Radio(b"D") if C.RADIO else None)
 motion = Motion(C.DOOR_SHUT_DEG)      # boot never moves the servo
 screen = Screen(M5.Lcd)
+knock = Knock()
 
 pinged = False
 last_ready = None
 last_rx = None                        # last line from anywhere (Echo or USB)
-last_uart_rx = None                   # last line from the Echo
+last_echo_rx = None                   # last line from the Echo, wired or wireless
 door_open = False
 door_opened_at = 0
 door_move = None                      # 'OPEN' / 'CLOSE' / 'RATTLE' / None
@@ -37,6 +40,8 @@ btn_long_done = False
 script = []                           # local sequences: ('cmd', str) / ('wait', ms) / ('idle',)
 script_wait_until = None
 script_tag = None
+demo_phase = None                     # None / 'opening' / 'listen' / 'answer'
+demo_until = 0
 
 
 # ---------- commands
@@ -76,7 +81,10 @@ def handle(line, now):
     arg = parts[1].strip() if len(parts) > 1 else ""
     argu = arg.upper()
 
-    if word != "SLEEP":
+    if word == "LOG":                  # the Echo's debug text, seen on our USB
+        print("echo:", arg)
+        return None
+    if word not in ("SLEEP", "PING"):  # the Echo pings every 5 s
         screen.wake()
 
     if word == "PING":
@@ -129,7 +137,7 @@ def handle(line, now):
 
 
 def echo_connected(now):
-    return last_uart_rx is not None and time.ticks_diff(now, last_uart_rx) < C.LINK_TIMEOUT_MS
+    return last_echo_rx is not None and time.ticks_diff(now, last_echo_rx) < C.ECHO_ALIVE_MS
 
 
 def step_script(now):
@@ -157,17 +165,66 @@ def step_script(now):
 
 
 def close_all(now, why):
+    global demo_phase
     print("watchdog:", why)
     run_script([], None)
+    demo_phase = None
     if door_open:
         door("CLOSE", now)
     if screen.slot_open():
         screen.slot("CLOSE", now)
 
 
+# ---------- standalone demo: IMU knock -> slot; button = correct password
+
+def demo_start(now):
+    global demo_phase
+    print("demo: knock, slot opens. Button within %d s = password" % (C.DEMO_LISTEN_MS // 1000))
+    demo_phase = "opening"
+    run_script([("cmd", "SLOT OPEN"), ("wait", 1600), ("cmd", "EYES SQUINT"),
+                ("cmd", "TALK 600"), ("wait", 700)], None)  # "Mita?"
+
+
+def demo_answer(ok, now):
+    global demo_phase
+    demo_phase = "answer"
+    if ok:
+        print("demo: password ok, door opens")
+        run_script([("cmd", "EYES HAPPY"), ("cmd", "TALK 500"), ("wait", 700),
+                    ("cmd", "SLOT CLOSE"), ("wait", C.SLOT_CLOSE_MS + 200),
+                    ("cmd", "DOOR OPEN"), ("idle",), ("wait", C.DEMO_HOLD_MS),
+                    ("cmd", "DOOR CLOSE"), ("idle",), ("wait", 300),
+                    ("cmd", "EYES IDLE")], "DEMO")
+    else:
+        print("demo: no password, slam")
+        run_script([("cmd", "TALK 500"), ("wait", 600), ("cmd", "SLOT SLAM"),
+                    ("wait", 400), ("cmd", "EYES IDLE")], "DEMO")
+
+
+def demo_tick(now):
+    global demo_phase, demo_until
+    n = knock.update(now)
+    if n:
+        link.send("KNOCK %d" % n)
+        if (C.DEMO and n >= C.KNOCKS_MIN and demo_phase is None and not script
+                and not echo_connected(now) and not door_open and not screen.slot_open()):
+            demo_start(now)
+    if demo_phase is None or script:
+        return
+    if demo_phase == "opening":
+        demo_phase = "listen"
+        demo_until = time.ticks_add(now, C.DEMO_LISTEN_MS)
+    elif demo_phase == "listen":
+        if time.ticks_diff(now, demo_until) >= 0:
+            demo_answer(False, now)
+    elif demo_phase == "answer":
+        demo_phase = None
+
+
 def button(now):
     global btn_down_at, btn_long_done
     if BtnA.isPressed():
+        knock.mute(now)  # pressing the button shakes the IMU
         if btn_down_at is None:
             btn_down_at = now
             btn_long_done = False
@@ -180,7 +237,12 @@ def button(now):
     elif btn_down_at is not None:
         if not btn_long_done:
             link.send("BTN")
-            if not echo_connected(now):
+            if demo_phase in ("opening", "listen"):
+                # Stands in for "Ken sent me". Counts from the moment the slot
+                # starts opening: a press during the look-around was lost on
+                # the first hardware test.
+                demo_answer(True, now)
+            elif demo_phase is None and not echo_connected(now):
                 # local test cycle: slot open, look around, slot close
                 run_script([("cmd", "SLOT OPEN"), ("wait", 3500), ("cmd", "BLINK"),
                             ("wait", 600), ("cmd", "SLOT CLOSE")], "TEST")
@@ -190,12 +252,12 @@ def button(now):
 # ---------- main loop
 
 def tick(now):
-    global pinged, last_ready, last_rx, last_uart_rx, door_move
+    global pinged, last_ready, last_rx, last_echo_rx, door_move
 
     for src, line in link.poll():
         last_rx = now
-        if src == "uart":
-            last_uart_rx = now
+        if src != "usb":
+            last_echo_rx = now
         if line is None:
             link.send("ERR TOOLONG")
             continue
@@ -220,10 +282,14 @@ def tick(now):
 
     button(now)
 
+    if not motion.idle():
+        knock.mute(now)  # the servo shakes the IMU
+    demo_tick(now)
+
     # Safety watchdogs, independent of the Echo.
     if door_open and time.ticks_diff(now, door_opened_at) >= C.DOOR_MAX_OPEN_MS:
         close_all(now, "door open too long")
-    if (door_open or screen.slot_open()) and not script:
+    if (door_open or screen.slot_open()) and not script and demo_phase is None:
         quiet_since = last_rx if last_rx is not None else 0
         if last_rx is None or time.ticks_diff(now, quiet_since) >= C.LINK_TIMEOUT_MS:
             if not screen._sh_moving or screen._sh_to < 1.0:
@@ -241,7 +307,14 @@ def main():
         nxt = time.ticks_add(nxt, C.TICK_MS)
         wait = time.ticks_diff(nxt, time.ticks_ms())
         if wait > 0:
-            time.sleep_ms(wait)  # between ticks only, never inside an animation
+            # Between ticks only, never inside an animation. Poll the IMU while
+            # waiting: a knock is over in ~10 ms, the tick is 33 ms.
+            while wait > 2:
+                knock.sample()
+                time.sleep_ms(2)
+                wait = time.ticks_diff(nxt, time.ticks_ms())
+            if wait > 0:
+                time.sleep_ms(wait)
         else:
             nxt = time.ticks_ms()
 

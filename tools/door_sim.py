@@ -95,6 +95,10 @@ class Lcd:
         self.frame = Image.new("RGB", (128, 128))
         self.pushes = 0
         self.brightness = 255
+        self.rotation = 0  # frames are kept as the viewer sees them, upright
+
+    def setRotation(self, r):
+        self.rotation = r
 
     def newCanvas(self, w, h, bpp=16, psram=False):
         return Canvas(w, h, self)
@@ -111,10 +115,19 @@ class Btn:
         return self.down
 
 
+class Imu:
+    def __init__(self):
+        self.accel = (0.0, 0.0, 1.0)
+
+    def getAccel(self):
+        return self.accel
+
+
 def make_m5():
     m = types.ModuleType("M5")
     m.Lcd = Lcd()
     m.BtnA = Btn()
+    m.Imu = Imu()
     m.begin = lambda: None
     m.update = lambda: None
     return m
@@ -133,14 +146,23 @@ class Pin:
 
 
 class PWM:
-    def __init__(self, pin, freq=50, duty_ns=None):
+    # Mimics UIFlow2 v1.27 on the S3R as measured: the duty_ns= kwarg raises
+    # "PWM is inactive", the duty_ns() setter is silently ignored, duty_u16 works.
+    def __init__(self, pin, freq=50, duty_u16=None, **kw):
+        if "duty_ns" in kw:
+            raise RuntimeError("PWM is inactive")
+        if freq != 50:
+            raise AssertionError("servo PWM must be 50 Hz from the first pulse")
         self.pin = pin
         MACHINE.pwm_active = True
-        if duty_ns is not None:
-            self.duty_ns(duty_ns)
+        if duty_u16 is not None:
+            self.duty_u16(duty_u16)
+
+    def duty_u16(self, d):
+        MACHINE.pulses.append((CLOCK.ms, d * 20000.0 / 65535))
 
     def duty_ns(self, ns):
-        MACHINE.pulses.append((CLOCK.ms, ns / 1000.0))
+        pass  # ignored on the real firmware
 
     def deinit(self):
         MACHINE.pwm_active = False
@@ -185,16 +207,39 @@ def make_machine():
     return m
 
 
+# ---------------- fake radio: ESP-NOW without loss. tools drive .rx / read .tx
+
+class FakeRadio:
+    def __init__(self, me):
+        self.rx = []
+        self.tx = []
+        MACHINE.radio = self
+
+    def send(self, line):
+        self.tx.append(line)
+
+    def poll(self):
+        out, self.rx = self.rx, []
+        return out
+
+
+def make_radio():
+    m = types.ModuleType("radio")
+    m.Radio = FakeRadio
+    return m
+
+
 # ---------------- load the firmware
 
 def load_door():
     real_time = sys.modules["time"]
-    fake = {"time": make_time(), "M5": make_m5(), "machine": make_machine()}
+    fake = {"time": make_time(), "M5": make_m5(), "machine": make_machine(),
+            "radio": make_radio()}
     saved = {k: sys.modules.get(k) for k in fake}
     sys.modules.update(fake)
     sys.path.insert(0, DOOR)
     try:
-        for name in ("config", "link", "motion", "screen", "main"):
+        for name in ("config", "knock", "link", "motion", "screen", "main"):
             sys.modules.pop(name, None)
         main = importlib.import_module("main")
     finally:
@@ -222,10 +267,27 @@ class Sim:
         last_snap = None
         while CLOCK.ms < end:
             self.main.tick(CLOCK.ms & 0x3FFFFFFF)
+            self.main.knock.sample()  # the real loop polls between ticks
             if snap_every and (last_snap is None or CLOCK.ms - last_snap >= snap_every):
                 last_snap = CLOCK.ms
                 self.snap(label)
             CLOCK.advance(self.main.C.TICK_MS)
+
+    def knock(self, g=0.4):
+        """One knock: a single jolt on the fake IMU, sampled before and after."""
+        imu = self.m5.Imu
+        self.main.knock.sample()
+        imu.accel = (g, 0.0, 1.0)
+        self.main.knock.sample()
+        imu.accel = (0.0, 0.0, 1.0)
+        CLOCK.advance(2)
+        self.main.knock.sample()
+
+    def press(self, ms=150):
+        self.m5.BtnA.down = True
+        self.run(ms)
+        self.m5.BtnA.down = False
+        self.run(40)
 
     def snap(self, label):
         self.frames.append((label, self.m5.Lcd.frame.copy(), self.m5.Lcd.brightness))
@@ -354,6 +416,72 @@ def demo(check):
         s.send("PING")
         s.run(5000)
     expect(not s.main.door_open, "door max-open watchdog did not close the door")
+
+    # Demo: IMU knocks open the slot, the button stands in for the password.
+    # Needs a quiet UART (no Echo), so wait out LINK_TIMEOUT_MS first.
+    C = s.main.C
+    s.run(C.LINK_TIMEOUT_MS + 1000)
+    s.knock()
+    s.run(C.KNOCK_END_MS + 200)
+    expect("KNOCK 1" in s.replies(), "single knock not reported")
+    expect(s.main.screen.shutter == 1.0 and s.main.demo_phase is None, "one knock woke the elf")
+    s.knock(); s.run(250); s.knock()
+    s.run(C.KNOCK_END_MS + 100)
+    expect("KNOCK 2" in s.replies(), "double knock not reported")
+    s.run(400, 130, "demo: knock")
+    s.run(2400)
+    expect(s.main.demo_phase == "listen" and s.main.screen.slot_open(), "demo not listening after knock")
+    s.snap("demo: listening")
+    n_demo = s.replies().count("DONE DEMO")
+    s.press()
+    s.run(2500, 300, "demo: password")
+    expect(s.main.screen.shutter == 1.0, "slot not shut before the door opened")
+    expect(abs(s.angle_now() - C.DOOR_OPEN_DEG) < 0.01, "demo door did not open fully")
+    s.knock(); s.knock()  # knocks while the door is open must not restart anything
+    s.run(C.DEMO_HOLD_MS + 4000)
+    expect(s.replies().count("DONE DEMO") == n_demo + 1, "no DONE DEMO after accept")
+    expect(abs(s.angle_now() - C.DOOR_SHUT_DEG) < 0.01 and not s.main.door_open, "demo door did not close")
+    expect(s.main.screen.shutter == 1.0, "demo slot not shut after accept")
+    expect(not MACHINE.pwm_active, "PWM attached after demo")
+    s.run(1000)
+    s.knock(); s.run(250); s.knock()
+    s.run(C.KNOCK_END_MS + 3000)
+    angle = s.angle_now()
+    s.run(C.DEMO_LISTEN_MS + 1500, 600, "demo: no password")
+    expect(s.replies().count("DONE DEMO") == n_demo + 2, "no DONE DEMO after reject")
+    expect(s.main.screen.shutter == 1.0 and s.angle_now() == angle, "reject did not slam, or moved the door")
+    expect(s.main.demo_phase is None, "demo stuck in %s" % s.main.demo_phase)
+    # A press while the slot is still opening counts too (lost on the first hardware test).
+    s.run(1000)
+    s.knock(); s.run(250); s.knock()
+    s.run(C.KNOCK_END_MS + 300)
+    expect(s.main.demo_phase == "opening", "demo not opening after knock")
+    s.press()
+    s.run(3000)
+    expect(s.main.door_open, "press during opening did not open the door")
+    s.run(C.DEMO_HOLD_MS + 4000)
+    expect(s.replies().count("DONE DEMO") == n_demo + 3, "no DONE DEMO after early press")
+
+    # Wireless Echo: the door reports the knock and leaves the rest to the Echo.
+    s.run(1000)
+    MACHINE.radio.rx.append("PING")
+    s.run(100)
+    expect("PONG" in MACHINE.radio.tx, "no PONG over the radio")
+    s.knock(); s.run(250); s.knock()
+    s.run(C.KNOCK_END_MS + 1000)
+    expect("KNOCK 2" in MACHINE.radio.tx, "knock not sent over the radio")
+    expect(s.main.demo_phase is None and s.main.screen.shutter == 1.0, "demo ran although the Echo is there")
+    MACHINE.radio.rx += ["SLOT OPEN", "DOOR OPEN"]
+    s.run(1500)
+    expect(s.main.door_open and s.main.screen.slot_open(), "radio commands did nothing")
+    MACHINE.radio.rx += ["DOOR CLOSE", "SLOT CLOSE"]
+    s.run(2500)
+    expect(not s.main.door_open and s.main.screen.shutter == 1.0, "radio close did nothing")
+    s.run(C.ECHO_ALIVE_MS)
+    s.knock(); s.run(250); s.knock()
+    s.run(C.KNOCK_END_MS + 1000)
+    expect(s.main.demo_phase is not None, "demo did not come back when the Echo went away")
+    s.run(C.DEMO_LISTEN_MS + 6000)
 
     # Easing: pulses within limits, monotonic on an open move.
     us = [p for _, p in MACHINE.pulses]

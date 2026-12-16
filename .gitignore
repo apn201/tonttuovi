@@ -7,3 +7,4 @@ logs/
 backend/logs/
 sim_out/
 models/
+backup/
